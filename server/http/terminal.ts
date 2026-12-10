@@ -12,7 +12,7 @@
 // leitor sobre o transcript já validado pela rota, com polling mais espaçado (~2 s).
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { demoTerminalEntries } from '../../shared/demo/terminal';
-import type { Activity, AgentInfo, TerminalEntry, TerminalInit } from '../../shared/types';
+import type { Activity, AgentInfo, MosaicAppend, TerminalEntry, TerminalInit } from '../../shared/types';
 import { errMsg, log } from '../log';
 import type { Office } from '../model/office';
 import { FileTail } from '../sources/tail';
@@ -23,6 +23,12 @@ import { tr } from '../../shared/i18n';
 
 /** Terminais abertos ao mesmo tempo (cada um lê o transcript por conta própria). */
 export const MAX_STREAMS = 8;
+/** Mosaico: agentes por conexão (cada um com o próprio leitor do transcript). */
+export const MOSAIC_MAX_AGENTS = 12;
+/** Mosaico: cada quadro mostra só o fim da conversa. */
+export const MOSAIC_INIT_ENTRIES = 40;
+/** 2 MB: transcripts com imagens (prints em base64) enchem 512 KB com poucas entradas. */
+export const MOSAIC_INIT_TAIL_BYTES = 2 * 1024 * 1024;
 /** Quanto do fim do transcript é lido para o `init`. */
 export const INIT_TAIL_BYTES = 4 * 1024 * 1024;
 /** Entradas mandadas no `init` (as mais recentes). */
@@ -245,11 +251,46 @@ export class TerminalStreams {
     this.serve(req, res, streamId, new TranscriptSource(streamId, path, o, this.sessionPollMs));
   }
 
+  /**
+   * Mosaico: a conversa de vários agentes numa conexão só (o navegador limita as conexões abertas por endereço, e
+   * cada terminal aberto já é uma). Um `init` (TerminalInit, com o agentId) por agente; depois, `append` com
+   * MosaicAppend. Só o fim de cada conversa (MOSAIC_INIT_ENTRIES). Agentes desconhecidos ou de transcript ilegível
+   * ficam de fora; conta como um terminal só no limite.
+   */
+  attachMosaic(req: IncomingMessage, res: ServerResponse, ids: readonly string[]): void {
+    if (this.streams.size >= this.maxStreams) return this.tooMany(res);
+    const units: { id: string; source: ConversationSource; init: TerminalInit }[] = [];
+    for (const id of [...new Set(ids)].slice(0, MOSAIC_MAX_AGENTS)) {
+      const source = this.sourceFor(id, { initEntries: MOSAIC_INIT_ENTRIES, initTailBytes: MOSAIC_INIT_TAIL_BYTES });
+      if (typeof source === 'string') continue;
+      try {
+        units.push({ id, source, init: source.load() });
+      } catch (err) {
+        log.warnOnce(`terminal-load:${id}:${errMsg(err)}`, tr('Terminal de {0}: não foi possível ler o transcript ({1}).', [id, errMsg(err)]));
+      }
+    }
+    const s = this.open(req, res);
+    for (const u of units) this.write(s, frame('init', u.init));
+    const live = new Set(units);
+    s.timer = setInterval(() => {
+      for (const u of [...live]) {
+        const r = this.pollOf(u.source, u.id);
+        if (!r) continue;
+        if (r.init) this.write(s, frame('init', r.init));
+        if (r.append?.length) this.write(s, frame('append', { agentId: u.id, entries: r.append } satisfies MosaicAppend));
+        if (r.stop) live.delete(u);
+      }
+    }, this.pollMs);
+    s.timer.unref?.();
+  }
+
+  private tooMany(res: ServerResponse): void {
+    sendJson(res, 429, { error: tr('terminais abertos demais (máximo de {0}); feche algum e tente de novo', [this.maxStreams]) });
+  }
+
   /** Limite de terminais, `init` e o stream SSE de uma fonte já escolhida. */
   private serve(req: IncomingMessage, res: ServerResponse, id: string, source: ConversationSource): void {
-    if (this.streams.size >= this.maxStreams) {
-      return sendJson(res, 429, { error: tr('terminais abertos demais (máximo de {0}); feche algum e tente de novo', [this.maxStreams]) });
-    }
+    if (this.streams.size >= this.maxStreams) return this.tooMany(res);
     let init: TerminalInit;
     try {
       init = source.load();
@@ -257,6 +298,14 @@ export class TerminalStreams {
       log.warnOnce(`terminal-load:${id}:${errMsg(err)}`, tr('Terminal de {0}: não foi possível ler o transcript ({1}).', [id, errMsg(err)]));
       return sendJson(res, 500, { error: tr('não foi possível ler o transcript') });
     }
+    const s = this.open(req, res);
+    this.write(s, frame('init', init));
+    s.timer = setInterval(() => this.pump(s, source, id), source.intervalMs);
+    s.timer.unref?.();
+  }
+
+  /** Cabeçalhos do SSE, registro da conexão e os pings (o timer do polling fica com quem chama). */
+  private open(req: IncomingMessage, res: ServerResponse): Stream {
     req.socket.setTimeout(0);
     req.socket.setNoDelay(true);
     res.writeHead(200, {
@@ -268,9 +317,6 @@ export class TerminalStreams {
     res.write('retry: 2000\n\n');
     const s: Stream = { res, timer: null };
     this.streams.add(s);
-    this.write(s, frame('init', init));
-    s.timer = setInterval(() => this.pump(s, source, id), source.intervalMs);
-    s.timer.unref?.();
     const drop = () => this.drop(s);
     req.on('close', drop);
     res.on('close', drop);
@@ -281,35 +327,42 @@ export class TerminalStreams {
       }, this.pingMs);
       this.pinger.unref?.();
     }
+    return s;
   }
 
-  /** Fonte da conversa do agente, ou a mensagem do 404. */
-  private sourceFor(agentId: string): ConversationSource | string {
+  /** Fonte da conversa do agente, ou a mensagem do 404. `limits` = janela menor do `init` (mosaico). */
+  private sourceFor(agentId: string, limits?: { initEntries: number; initTailBytes: number }): ConversationSource | string {
+    const initEntries = limits?.initEntries ?? this.initEntries;
+    const initTailBytes = limits?.initTailBytes ?? this.initTailBytes;
     const office = this.opts.office;
     if (office.has(agentId)) {
       const path = this.opts.transcriptPathOf(agentId);
       if (!path) return tr('transcript do agente não encontrado');
       const parserFor = this.opts.parserFor;
       const createParser = parserFor ? () => parserFor(agentId) ?? this.createParser() : this.createParser;
-      const o = { transcriptPathOf: this.opts.transcriptPathOf, createParser, initTailBytes: this.initTailBytes, initEntries: this.initEntries };
+      const o = { transcriptPathOf: this.opts.transcriptPathOf, createParser, initTailBytes, initEntries };
       return new TranscriptSource(agentId, path, o, this.pollMs);
     }
     // Os agentes do demo não estão entre os reais do Office, mas office.detail os encontra.
     if (agentId.startsWith(DEMO_PREFIX) && office.detail(agentId)) {
-      return new DemoSource(agentId, { office, demoEntries: this.demoEntries, initEntries: this.initEntries }, this.demoPollMs);
+      return new DemoSource(agentId, { office, demoEntries: this.demoEntries, initEntries }, this.demoPollMs);
     }
     return tr('agente não encontrado');
   }
 
-  private pump(s: Stream, source: ConversationSource, agentId: string): void {
-    let r: PollResult;
+  /** Um ciclo de polling; undefined = falhou (ex.: transcript sem permissão de leitura): tenta no próximo. */
+  private pollOf(source: ConversationSource, agentId: string): PollResult | undefined {
     try {
-      r = source.poll();
+      return source.poll();
     } catch (err) {
-      // Ex.: transcript sem permissão de leitura. Tenta de novo no próximo ciclo.
       log.warnOnce(`terminal:${agentId}:${errMsg(err)}`, tr('Terminal de {0}: {1}', [agentId, errMsg(err)]));
-      return;
+      return undefined;
     }
+  }
+
+  private pump(s: Stream, source: ConversationSource, agentId: string): void {
+    const r = this.pollOf(source, agentId);
+    if (!r) return;
     if (r.init) this.write(s, frame('init', r.init));
     if (r.append?.length) this.write(s, frame('append', r.append));
     // O agente sumiu (demo desligado ou sessão simulada encerrada): o stream fica aberto só com pings.

@@ -35,6 +35,7 @@ import { Sidebar } from './sidebar';
 import { SoundControl } from './sound';
 import { TERMINAL_UNAVAILABLE_HINT, TerminalPanel } from './terminal';
 import { PtyPanel } from './pty';
+import { MosaicPanel } from './mosaic';
 import { TimelapseLauncher } from './timelapse-launcher';
 import { Toasts } from './toasts';
 import { UpdateToaster } from './version';
@@ -235,6 +236,9 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
     },
   };
   ctx.terminals = router;
+  // Mosaico: todos os agentes lado a lado, cada um com o fim da conversa ao vivo; o quadro abre o terminal completo.
+  const mosaic = new MosaicPanel(ctx, (id) => router.open(id));
+  topbar.panelGroup.prepend(mosaic.button);
   // Entregas: o que os agentes terminaram (primeiro botão do grupo: é o que mais se usa pelo celular).
   const deliveries = new Deliveries(ctx, terminal);
   topbar.panelGroup.prepend(deliveries.button);
@@ -285,6 +289,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
       if (on) {
         if (terminal.isOpen) terminal.close();
         if (pty.isOpen) pty.close();
+        if (mosaic.isOpen) mosaic.close();
         if (ctx.isNarrow() && panels.sidebar) ctx.togglePanel('sidebar', false);
       }
       invalidate();
@@ -322,7 +327,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
   const scrim = h('div', { class: 'ui-scrim', attrs: { 'aria-hidden': 'true' }, on: { click: () => ctx.togglePanel('sidebar', false) } });
 
   root.classList.add('ui-root');
-  root.append(topbar.el, sidebar.el, scrim, feed.el, drawer.el, terminal.el, pty.el, toasts.el, banner.el, update.el, empty.el, popups.el, tip.el, settings.el, worldDialog.el, history.el, deliveries.el, projectCity.el, help.el, renamer.el, live, splash.el);
+  root.append(topbar.el, sidebar.el, scrim, feed.el, drawer.el, mosaic.el, terminal.el, pty.el, toasts.el, banner.el, update.el, empty.el, popups.el, tip.el, settings.el, worldDialog.el, history.el, deliveries.el, projectCity.el, help.el, renamer.el, live, splash.el);
   area = new FreeArea(world, { root, topbar: topbar.el, sidebar: sidebar.el, drawer: drawer.el, feed: feed.el }, () => ({
     sidebar: panels.sidebar,
     feed: panels.feed,
@@ -331,7 +336,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
   }));
   drawer.onLayoutChange = () => applyLayout();
 
-  const components: UiComponent[] = [topbar, sidebar, drawer, terminal, pty, history, deliveries, feed, toasts, settings, empty, banner, tip, notifier, splash, timelapse, sound, day, projectCity, updateToaster, quotaToaster, worldDialog, popups, worldChip];
+  const components: UiComponent[] = [topbar, sidebar, drawer, mosaic, terminal, pty, history, deliveries, feed, toasts, settings, empty, banner, tip, notifier, splash, timelapse, sound, day, projectCity, updateToaster, quotaToaster, worldDialog, popups, worldChip];
   if (scene) components.push(scene);
   root.append(worldSocial.el);
   components.push(worldSocial);
@@ -455,6 +460,9 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
       if (terminal.isOpen) {
         terminal.escape();
         e.preventDefault();
+      } else if (mosaic.isOpen) {
+        mosaic.close();
+        e.preventDefault();
       } else if (ctx.isNarrow() && panels.sidebar) {
         ctx.togglePanel('sidebar', false);
         e.preventDefault();
@@ -509,6 +517,11 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
       case 'M':
         e.preventDefault();
         day.toggle();
+        break;
+      case 'g':
+      case 'G':
+        e.preventDefault();
+        mosaic.toggle();
         break;
       case '[':
         e.preventDefault();

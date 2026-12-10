@@ -128,6 +128,8 @@ export interface ApiDeps {
 
 /** GET /api/agents/:id/terminal (ids nunca contêm '/'). */
 const TERMINAL_ROUTE = /^\/api\/agents\/([^/]+)\/terminal$/;
+/** GET /api/terminals/mosaic?ids=a,b,c (várias conversas numa conexão; http/terminal.ts). */
+const MOSAIC_ROUTE = '/api/terminals/mosaic';
 /** POST /api/agents/:id/stop|takeover (terminal interativo). */
 const AGENT_ACTION_ROUTE = /^\/api\/agents\/[^/]+\/(stop|takeover)$/;
 const CODEX_ARCHIVE_ROUTE = /^\/api\/agents\/([^/]+)\/archive$/;
@@ -454,6 +456,18 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       else {
         const own = { account: url.searchParams.get('account') || undefined, session: url.searchParams.get('session') || undefined };
         sendJson(res, 200, modSummary(hub.current(), (id) => office.has(id), deps.version, own));
+      }
+      return true;
+    }
+    if (path === MOSAIC_ROUTE) {
+      if (method !== 'GET') methodNotAllowed(res, 'GET');
+      else if (!terminals) {
+        sendJson(res, 403, { error: tr('terminal desligado: ele só funciona com o Habblaud acessível apenas pelo próprio computador') });
+      } else if (!trusted(req, 'terminal')) {
+        sendJson(res, 403, { error: denied(req, tr('o terminal só abre pelo próprio computador (http://localhost ou http://127.0.0.1)')) });
+      } else {
+        const ids = (url.searchParams.get('ids') ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+        terminals.attachMosaic(req, res, ids);
       }
       return true;
     }
