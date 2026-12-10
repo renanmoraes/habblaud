@@ -12018,3 +12018,358 @@ html.is-replay #world {
 .ui-term__video { border: 1px solid var(--ui-border, #2a3a4a); border-radius: 4px; overflow: hidden; line-height: 0; }
 .ui-term__video video { display: block; max-width: min(100%, 480px); max-height: 280px; background: #0b1218; }
 .ui-msg__context .ui-msg__model { color: var(--ui-text, inherit); font-weight: 600; }
+
+/* ---------------------------------------------------------------- mosaico de terminais (ui/mosaic.ts) */
+
+.ui-mosaic {
+  --term-fg: #d5dceb;
+  --term-dim: #8a93a8;
+  position: fixed;
+  z-index: 29;
+  top: calc(var(--top-h) + var(--gap));
+  left: var(--gap);
+  right: var(--gap);
+  bottom: var(--gap);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: rgba(8, 10, 15, 0.97);
+  border: 1px solid var(--ui-line-strong);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.35),
+    0 28px 70px rgba(5, 7, 12, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  color: var(--term-fg);
+  animation: ui-term-in 0.26s var(--ease);
+}
+
+.ui-mosaic[hidden] {
+  display: none;
+}
+
+.ui-mosaic__count {
+  font: 600 12px/1 var(--font-mono);
+  color: var(--term-fg);
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: rgba(124, 200, 255, 0.1);
+}
+
+.ui-mosaic__note,
+.ui-mosaic__state {
+  font: 12px/1.2 var(--font-ui);
+  color: var(--term-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ui-mosaic__note {
+  color: var(--st-waiting);
+}
+
+.ui-mosaic__filter {
+  margin-left: auto;
+  display: flex;
+  flex: none;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--ui-line);
+}
+
+.ui-mosaic__seg {
+  font: 500 12px/1 var(--font-px);
+  letter-spacing: 0.02em;
+  color: var(--ui-muted);
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.ui-mosaic__seg:hover {
+  color: var(--ui-text);
+}
+
+.ui-mosaic__seg[aria-pressed='true'] {
+  color: #0b0e14;
+  background: var(--ui-accent);
+}
+
+.ui-mosaic__seg:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 1px;
+}
+
+/* A grade se ajusta ao número de quadros (data-n, até 9): 1, 2, 2×2, 3×2, 3×3; acima disso, rola. */
+.ui-mosaic__grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  grid-auto-rows: minmax(260px, 1fr);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(160, 176, 210, 0.25) transparent;
+}
+
+@media (min-width: 900px) {
+  .ui-mosaic__grid[data-n='1'] {
+    grid-template-columns: 1fr;
+  }
+
+  .ui-mosaic__grid[data-n='2'],
+  .ui-mosaic__grid[data-n='3'],
+  .ui-mosaic__grid[data-n='4'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ui-mosaic__grid[data-n='5'],
+  .ui-mosaic__grid[data-n='6'],
+  .ui-mosaic__grid[data-n='7'],
+  .ui-mosaic__grid[data-n='8'],
+  .ui-mosaic__grid[data-n='9'] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  /* Três num 2×2: o primeiro ocupa a linha de cima inteira. */
+  .ui-mosaic__grid[data-n='3'] > :first-child {
+    grid-column: span 2;
+  }
+}
+
+.ui-mosaic__grid.is-empty {
+  display: none;
+}
+
+.ui-mosaic__tile {
+  --st: var(--st-idle);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: rgba(13, 16, 23, 0.98);
+  border: 1px solid var(--ui-line);
+  transition:
+    border-color 0.2s var(--ease),
+    box-shadow 0.2s var(--ease);
+}
+
+.ui-mosaic__tile.is-working {
+  --st: var(--st-working);
+}
+
+.ui-mosaic__tile.is-waiting {
+  --st: var(--st-waiting);
+  border-color: rgba(255, 181, 71, 0.55);
+  box-shadow:
+    0 0 0 1px rgba(255, 181, 71, 0.18),
+    0 0 22px rgba(255, 181, 71, 0.12);
+}
+
+.ui-mosaic__tile.is-done {
+  --st: var(--st-done);
+}
+
+/* Fio em pixels no topo, na cor do status; quem trabalha tem um trecho claro correndo por ele. */
+.ui-mosaic__tile::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--st) 55%, transparent) 0 4px, transparent 4px 5px);
+  pointer-events: none;
+}
+
+.ui-mosaic__tile.is-working::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: -30%;
+  width: 30%;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, var(--st) 0 4px, transparent 4px 5px);
+  animation: ui-mosaic-run 2.4s steps(24) infinite;
+  pointer-events: none;
+}
+
+@keyframes ui-mosaic-run {
+  to {
+    left: 100%;
+  }
+}
+
+.ui-mosaic__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: none;
+  width: 100%;
+  padding: 9px 10px 8px;
+  text-align: left;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.03);
+  border: 0;
+  border-bottom: 1px solid var(--ui-line);
+  cursor: pointer;
+}
+
+.ui-mosaic__head:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.ui-mosaic__head:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: -2px;
+}
+
+.ui-mosaic__who {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ui-mosaic__name {
+  font: 600 13px/1.2 var(--font-ui);
+  color: var(--ui-text);
+  white-space: nowrap;
+}
+
+.ui-mosaic__room {
+  font: 12px/1.2 var(--font-mono);
+  color: var(--term-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ui-mosaic__open {
+  margin-left: auto;
+  flex: none;
+  font: 500 12px/1 var(--font-px);
+  color: var(--ui-accent);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition:
+    opacity 0.15s var(--ease),
+    transform 0.15s var(--ease);
+}
+
+.ui-mosaic__head:hover .ui-mosaic__open,
+.ui-mosaic__head:focus-visible .ui-mosaic__open {
+  opacity: 1;
+  transform: none;
+}
+
+.ui-mosaic__doing {
+  font: 12px/1.3 var(--font-mono);
+  color: var(--ui-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ui-mosaic__tile.is-waiting .ui-mosaic__doing {
+  color: var(--st-waiting);
+}
+
+.ui-mosaic__scroll {
+  padding: 10px 12px 12px;
+  font-size: 11.5px;
+}
+
+.ui-mosaic__scroll .ui-term__list {
+  gap: 8px;
+}
+
+.ui-mosaic__empty {
+  margin: 0;
+  font: 12px/1.4 var(--font-ui);
+  color: var(--term-dim);
+}
+
+@media (max-width: 600px) {
+  .ui-mosaic {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    border-radius: 0;
+  }
+
+  .ui-mosaic__grid {
+    grid-auto-rows: minmax(220px, 46vh);
+  }
+
+  .ui-mosaic__note {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-mosaic,
+  .ui-mosaic__tile.is-working::after {
+    animation: none;
+  }
+
+  .ui-mosaic__tile.is-working::after {
+    display: none;
+  }
+}
+
+.ui-mosaic__none {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  font: 13px/1.5 var(--font-ui);
+  color: var(--term-dim);
+}
+
+.ui-mosaic__none[hidden] {
+  display: none;
+}
+
+.ui-mosaic__none strong {
+  font: 500 16px/1.2 var(--font-px);
+  color: var(--ui-text);
+}
+
+.ui-mosaic__none .ui-mosaic__seg {
+  margin-top: 6px;
+  border: 1px solid var(--ui-line-strong);
+}
+
+.ui-mosaic:focus {
+  outline: none;
+}
+
+/* Imagens e vídeos da conversa: miniaturas no quadro (o terminal completo mostra maior). */
+.ui-mosaic__scroll .ui-term__image img {
+  max-width: min(100%, 220px);
+  max-height: 96px;
+}
+
+.ui-mosaic__scroll .ui-term__video video {
+  max-width: min(100%, 260px);
+  max-height: 120px;
+}

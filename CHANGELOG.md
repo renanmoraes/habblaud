@@ -12,6 +12,13 @@ do meio (0.**3**.0).
 
 ### Adicionado
 
+- **Mosaico de terminais.** Um botão novo na barra do topo (ou a tecla `G`) abre todos os agentes lado a lado, cada um
+  com o fim da conversa ao vivo, no mesmo formato do terminal. Quem espera você ganha a borda âmbar; quem trabalha, uma
+  linha verde correndo no topo do quadro. "Ativos" mostra quem trabalha ou espera; "Todos", também quem está parado.
+  Clicar no cabeçalho de um quadro abre o terminal completo daquele agente (o interativo, quando a sessão roda no
+  Habblaud). Usa uma conexão só para todos os quadros (`GET /api/terminals/mosaic?ids=...`), com as mesmas travas do
+  terminal (só pelo próprio computador), até 12 agentes.
+
 - **Encerrar e arquivar sessões do Codex pelo escritório.** O terminal do Habblaud pode encerrar uma conversa do
   Codex carregada no servidor compartilhado (`app-server daemon`), após confirmação. O Codex guarda a conversa nos
   arquivados, e ela continua disponível no histórico do Habblaud. Funciona com o Habblaud em modo Node e acesso pelo

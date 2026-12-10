@@ -591,6 +591,16 @@ export interface TerminalInit {
 export type TerminalMessage = { type: 'init'; data: TerminalInit } | { type: 'append'; data: TerminalEntry[] };
 
 /**
+ * Mosaico de terminais (Server-Sent Events) em GET /api/terminals/mosaic?ids=a,b,c: a conversa de vários agentes
+ * numa conexão só. Um `init` (TerminalInit, com o agentId) por agente, que substitui o que o cliente tiver dele;
+ * depois, `append` com MosaicAppend. Só o fim de cada conversa. Mesmos erros JSON do terminal (403/429).
+ */
+export interface MosaicAppend {
+  agentId: string;
+  entries: TerminalEntry[];
+}
+
+/**
  * Uma sessão recente (aberta ou já encerrada) no histórico do terminal, em
  * GET /api/sessions/recent. A conversa de uma sessão encerrada sai, com o mesmo protocolo do terminal
  * do agente (TerminalMessage), de GET /api/sessions/:conta/:sessionId/terminal.

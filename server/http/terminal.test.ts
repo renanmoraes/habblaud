@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { appendFileSync, mkdirSync, renameSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { TerminalEntry, TerminalInit } from '../../shared/types';
+import type { MosaicAppend, TerminalEntry, TerminalInit } from '../../shared/types';
 import { AccountsService } from '../accounts/service';
 import { isLoopbackBind, loadConfig, terminalOffReason } from '../config';
 import { setQuiet } from '../log';
@@ -18,7 +18,7 @@ import { appendLines, L, tempDir, writeLines } from '../test/fixtures';
 import { createApiHandler } from './app';
 import { createRequestGuard } from './guard';
 import { Hub } from './sse';
-import { MAX_STREAMS, TerminalStreams, type TerminalOptions } from './terminal';
+import { MAX_STREAMS, MOSAIC_INIT_ENTRIES, MOSAIC_MAX_AGENTS, TerminalStreams, type TerminalOptions } from './terminal';
 
 setQuiet(true);
 
@@ -501,6 +501,84 @@ describe('terminal: transporte', () => {
 });
 
 // ------------------------------------------------------------------ demo
+
+describe('terminal: mosaico', () => {
+  const mosaic = (ids: string[]) => `/api/terminals/mosaic?ids=${ids.map(encodeURIComponent).join(',')}`;
+  const OTHER = 'acc:2';
+
+  it('uma conexão com a conversa de vários agentes: init por agente e append com o agentId', async () => {
+    const env = await serve();
+    try {
+      env.office.addMain({ id: OTHER, account: 'acc', sessionId: 's2', cwd: '/p/site', role: 'Agente principal', startedAt: Date.now(), status: 'working' });
+      const a = join(env.dir, 'a.jsonl');
+      const b = join(env.dir, 'b.jsonl');
+      writeLines(a, [line('a1')]);
+      writeLines(b, [line('b1'), line('b2')]);
+      env.paths.set(MAIN, a);
+      env.paths.set(OTHER, b);
+      // Desconhecido e repetido ficam de fora sem derrubar a conexão.
+      const s = await open(env.base, mosaic([MAIN, 'nada:1', OTHER, MAIN]));
+      expect(s.status).toBe(200);
+      await waitFor(() => expect(inits(s)).toHaveLength(2));
+      expect(inits(s).map((i) => [i.agentId, i.entries.map((e) => e.id)])).toEqual([
+        [MAIN, ['a1']],
+        [OTHER, ['b1', 'b2']],
+      ]);
+      expect(env.terminals.size).toBe(1);
+      appendFileSync(b, `${line('b3')}\n`);
+      appendFileSync(a, `${line('a2')}\n`);
+      await waitFor(() => {
+        const appends = s.events.filter((e) => e.event === 'append').map((e) => e.data as MosaicAppend);
+        expect(appends.flatMap((x) => x.entries.map((e) => `${x.agentId}/${e.id}`)).sort()).toEqual([`${MAIN}/a2`, `${OTHER}/b3`]);
+      });
+      s.close();
+      await waitFor(() => expect(env.terminals.size).toBe(0));
+    } finally {
+      await env.close();
+    }
+  });
+
+  it(`só o fim da conversa (${MOSAIC_INIT_ENTRIES} entradas) e no máximo ${MOSAIC_MAX_AGENTS} agentes`, async () => {
+    const env = await serve();
+    try {
+      const file = join(env.dir, 'longo.jsonl');
+      writeLines(file, Array.from({ length: MOSAIC_INIT_ENTRIES + 10 }, (_, i) => line(`e${i}`)));
+      env.paths.set(MAIN, file);
+      const s = await open(env.base, mosaic([MAIN]));
+      await waitFor(() => expect(inits(s)).toHaveLength(1));
+      expect(inits(s)[0].entries).toHaveLength(MOSAIC_INIT_ENTRIES);
+      expect(inits(s)[0].truncated).toBe(true);
+      s.close();
+      const many = Array.from({ length: MOSAIC_MAX_AGENTS + 3 }, (_, i) => `acc:${100 + i}`);
+      for (const id of many) {
+        env.office.addMain({ id, account: 'acc', sessionId: id, cwd: '/p/x', role: 'Agente principal', startedAt: Date.now(), status: 'working' });
+        env.paths.set(id, file);
+      }
+      const m = await open(env.base, mosaic(many));
+      await waitFor(() => expect(inits(m)).toHaveLength(MOSAIC_MAX_AGENTS));
+      m.close();
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('mesmas travas do terminal: desligado ou Host que não é local = 403', async () => {
+    const off = await serve({ terminal: false });
+    try {
+      expect((await open(off.base, mosaic([MAIN]))).status).toBe(403);
+    } finally {
+      await off.close();
+    }
+    const env = await serve();
+    try {
+      const lan = await open(env.base, mosaic([MAIN]), { headers: { Host: `habblaud.lan:${env.port}` } });
+      expect(lan.status).toBe(403);
+      expect((await open(env.base, mosaic([MAIN]), { method: 'POST', headers: { 'Content-Type': 'application/json' } })).status).toBe(405);
+    } finally {
+      await env.close();
+    }
+  });
+});
 
 describe('terminal: agentes do demo', () => {
   it('conversa fictícia (demoTerminalEntries): init com o id do agente', async () => {

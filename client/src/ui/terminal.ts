@@ -423,7 +423,7 @@ export function terminalFooter(agent: AgentInfo | undefined, agents: readonly Ag
 type Fill = (target: HTMLElement, text: string) => void;
 
 /** Cria o botão de copiar de uma entrada (`what` = "prompt", "resposta", "comando", "resultado"...). */
-type Copier = (text: string, what: string) => HTMLElement;
+export type Copier = (text: string, what: string) => HTMLElement;
 
 const fillPlain: Fill = (target, text) => {
   target.textContent = text;
@@ -580,7 +580,7 @@ export function toolModelLabel(r: ResultEntry): string | undefined {
   return r.model ? prettyModel(r.model) : undefined;
 }
 
-interface ToolRefs {
+export interface ToolRefs {
   row: HTMLElement;
   slot: HTMLElement;
   title: HTMLElement;
@@ -599,7 +599,7 @@ function toolRow(t: ToolEntry, now: number, copy: Copier): ToolRefs {
   return { row: el, slot, title };
 }
 
-function attachResult(refs: ToolRefs, r: ResultEntry, copy: Copier): void {
+export function attachResult(refs: ToolRefs, r: ResultEntry, copy: Copier): void {
   refs.row.classList.remove('is-pending');
   refs.row.classList.toggle('is-error', !!r.error);
   refs.row.classList.toggle('is-ok', !r.error);
@@ -637,6 +637,23 @@ function entryRow(e: PlainEntry, now: number, copy: Copier): HTMLElement {
       return el;
     }
   }
+}
+
+/**
+ * A linha de um item da conversa (também usada pelo mosaico, ui/mosaic.ts). `onTool` recebe as referências da linha
+ * de uma ferramenta, para juntar o resultado quando ele chegar (attachResult).
+ */
+export function buildTerminalRow(item: TerminalItem, now: number, copy: Copier, onTool?: (key: string, refs: ToolRefs) => void): HTMLElement {
+  if (item.type === 'entry') return entryRow(item.entry, now, copy);
+  if (item.type === 'orphan') {
+    const el = row('orphan', item.result.at, now, mark(''), h('div', { class: 'ui-term__col' }, resultBlock(item.result, copy)));
+    if (!el.title) el.title = tr('Resultado de uma ferramenta anterior');
+    return el;
+  }
+  const refs = toolRow(item.tool, now, copy);
+  onTool?.(item.key, refs);
+  if (item.result) attachResult(refs, item.result, copy);
+  return refs.row;
 }
 
 // ---------------------------------------------------------------- janela
@@ -1145,16 +1162,7 @@ export class TerminalPanel implements UiComponent, TerminalControl {
   }
 
   private buildRow(item: TerminalItem, now: number): HTMLElement {
-    if (item.type === 'entry') return entryRow(item.entry, now, this.copier);
-    if (item.type === 'orphan') {
-      const el = row('orphan', item.result.at, now, mark(''), h('div', { class: 'ui-term__col' }, resultBlock(item.result, this.copier)));
-      if (!el.title) el.title = tr('Resultado de uma ferramenta anterior');
-      return el;
-    }
-    const refs = toolRow(item.tool, now, this.copier);
-    this.tools.set(item.key, refs);
-    if (item.result) attachResult(refs, item.result, this.copier);
-    return refs.row;
+    return buildTerminalRow(item, now, this.copier, (key, refs) => this.tools.set(key, refs));
   }
 
   private clear(): void {
