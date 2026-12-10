@@ -3,6 +3,7 @@
 // pode ter sido reaproveitado por outro processo do usuário: aí "Encerrar" mandaria o sinal para ele.
 // Compara o início real do processo (sistema operacional) com o do registro e o nome do executável.
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 
 export interface ProcInfo {
@@ -12,12 +13,16 @@ export interface ProcInfo {
   name: string;
   /** Início exato como o Windows informa (FILETIME), o mesmo formato do `procStart` do registro no Windows. */
   fileTime?: string;
+  /** Início exato como o Linux informa (campo 22 de /proc/<pid>/stat), o mesmo formato do `procStart` no Linux. */
+  ticks?: string;
 }
 
 /** O que o registro de sessões do Claude Code guarda sobre o processo. */
 export interface RegisteredProc {
   startedAt?: number;
   procStart?: string;
+  /** `bg` = sessão do `claude --bg`: roda num processo reserva que o daemon deixou de pé antes do pedido. */
+  kind?: string;
 }
 
 /** Diferença entre 1601 (FILETIME) e 1970, em ms. */
@@ -37,8 +42,13 @@ export function sameProcess(reg: RegisteredProc, info: ProcInfo): boolean {
   if (!looksLikeClaude(info.name)) return false;
   // Windows: o registro guarda o FILETIME exato do início; quando os dois existem, têm de ser iguais.
   if (reg.procStart && info.fileTime && /^\d+$/.test(reg.procStart)) return reg.procStart === info.fileTime;
+  // Linux: o registro guarda o início em tiques do kernel (/proc/<pid>/stat); também vale só o exato.
+  if (reg.procStart && info.ticks && /^\d+$/.test(reg.procStart)) return reg.procStart === info.ticks;
   if (typeof reg.startedAt !== 'number' || !Number.isFinite(reg.startedAt)) return false;
-  return info.startMs >= reg.startedAt - START_BEFORE_MS && info.startMs <= reg.startedAt + START_AFTER_MS;
+  if (info.startMs > reg.startedAt + START_AFTER_MS) return false;
+  // Sessão em segundo plano: o daemon deixa processos reserva prontos e grava `startedAt` quando um deles pega o
+  // pedido, minutos ou horas depois de subir. PID reaproveitado começa depois do registro, então o limite de cima basta.
+  return reg.kind === 'bg' || info.startMs >= reg.startedAt - START_BEFORE_MS;
 }
 
 function run(file: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -63,7 +73,20 @@ export async function readProcInfo(pid: number, platform: NodeJS.Platform = proc
   }
   // macOS e Linux: lstart em inglês (LC_ALL=C) e o nome do executável.
   const out = await run('ps', ['-o', 'lstart=', '-o', 'comm=', '-p', String(pid)], { ...process.env, LC_ALL: 'C', LANG: 'C' });
-  return out === undefined ? undefined : parsePs(out);
+  const info = out === undefined ? undefined : parsePs(out);
+  if (info && platform === 'linux') {
+    const ticks = await readFile(`/proc/${pid}/stat`, 'utf8').then(parseStatTicks, () => undefined);
+    if (ticks) info.ticks = ticks;
+  }
+  return info;
+}
+
+/** Início do processo (campo 22) de /proc/<pid>/stat; o nome (campo 2) vem entre parênteses e pode ter espaços. */
+export function parseStatTicks(stat: string): string | undefined {
+  const rest = stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/);
+  // Depois do nome vem o campo 3 (estado): o 22 é o índice 19 do resto.
+  const t = rest[19];
+  return t && /^\d+$/.test(t) ? t : undefined;
 }
 
 /** Saída do PowerShell: FILETIME (ou '-', negado) na primeira linha, nome na segunda. */

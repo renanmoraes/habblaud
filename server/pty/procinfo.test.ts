@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { looksLikeClaude, parsePs, parseWindows, sameProcess } from './procinfo';
+import { looksLikeClaude, parsePs, parseStatTicks, parseWindows, sameProcess } from './procinfo';
 
 const STARTED = 1_791_557_339_236;
 
@@ -38,5 +38,25 @@ describe('procinfo', () => {
     const reg = { startedAt: STARTED, procStart: '134360309381229341' };
     expect(sameProcess(reg, { startMs: STARTED - 1_114, name: 'claude', fileTime: '134360309381229341' })).toBe(true);
     expect(sameProcess(reg, { startMs: STARTED - 1_114, name: 'claude', fileTime: '134360309381229999' })).toBe(false);
+  });
+
+  it('lê o início em tiques do /proc/<pid>/stat (nome com espaço e parêntese)', () => {
+    const stat = '1477270 (claude bg (x)) S 1477246 1477246 1477246 0 -1 4194560 100 0 0 0 10 5 0 0 20 0 18 0 25015846 1234 567';
+    expect(parseStatTicks(stat)).toBe('25015846');
+    expect(parseStatTicks('lixo')).toBeUndefined();
+  });
+
+  it('Linux: com tiques dos dois lados, vale só o exato', () => {
+    const reg = { startedAt: STARTED, procStart: '25015846' };
+    // Processo reserva do daemon: subiu 40 min antes do registro, mas é o mesmo processo.
+    expect(sameProcess(reg, { startMs: STARTED - 40 * 60_000, name: '2.1.341', ticks: '25015846' })).toBe(true);
+    expect(sameProcess(reg, { startMs: STARTED, name: 'claude', ticks: '25015999' })).toBe(false);
+  });
+
+  it('sessão bg (claude --bg): processo reserva antigo vale; o que começou depois do registro, não', () => {
+    const reg = { startedAt: STARTED, kind: 'bg' };
+    expect(sameProcess(reg, { startMs: STARTED - 3 * 60 * 60_000, name: 'claude' })).toBe(true);
+    expect(sameProcess(reg, { startMs: STARTED + 60_000, name: 'claude' })).toBe(false);
+    expect(sameProcess({ startedAt: STARTED }, { startMs: STARTED - 3 * 60 * 60_000, name: 'claude' })).toBe(false);
   });
 });
